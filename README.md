@@ -7,10 +7,27 @@ Redis, survive restarts, and are retried when your endpoint fails. It is the Rus
 > **Status:** new, not yet used in production.
 
 ```bash
-docker build -t async-scheduler .
-docker run -p 8080:8080 async-scheduler      # in-memory: jobs are lost on restart
+docker run -p 8080:8080 bklooste/async-scheduler-rs      # in-memory: jobs are lost on restart
 curl -X POST "localhost:8080/v1/jobs/http/enqueue?delay=10&destinationUrl=http://my-app/expire" -d '{"id":1}'
 ```
+
+## High-speed callbacks
+
+It is fast enough for time-critical callbacks, not only background work: expiring an offer, closing a market or rolling back a price
+at an exact moment. Due times have millisecond precision, a job is never early, and callbacks typically arrive within a few
+milliseconds of being due. An immediate job costs a millisecond or two, so it also works as a durable, retrying way to call
+another service without waiting for it.
+
+Milliseconds from the due time (or the enqueue request) to the callback arriving, 60 calls each on one machine with Redis
+([checks/latency.py](checks/latency.py)):
+
+| | .NET 0.3.27, p50 / p99 | Rust, p50 / p99 |
+|---|---|---|
+| Run now | 7.5 / 20.9 | 1.6 / 2.6 |
+| Scheduled | 1280 / 1963 | 3.2 / 4.3 |
+
+Your network, and a full worker pool, add to this. Set the `WorkerCount` settings above the number of calls you expect to
+have in flight at once.
 
 ## API
 
@@ -86,16 +103,6 @@ Environment variables (`Section__Key`) override a JSON file, `/config/appsetting
 - `destinationUrl` is unescaped once, so an escaped `&` or `/` inside it survives. Twice-escaped URLs still work.
 - Traces cover callbacks only, and there are no metrics yet.
 
-## Speed
-
-Milliseconds from the due time (or the enqueue request) to the callback arriving, 60 calls each on one machine with Redis
-([checks/latency.py](checks/latency.py)):
-
-| | .NET 0.3.27, p50 / p99 | Rust, p50 / p99 |
-|---|---|---|
-| Run now | 7.5 / 20.9 | 1.6 / 2.6 |
-| Scheduled | 1280 / 1963 | 3.2 / 4.3 |
-
 ## How it works
 
 A queue is a Redis sorted set of job ids by due time. A worker loop claims what is due, then sleeps until the next job is, or
@@ -109,5 +116,8 @@ docker run -d -p 6379:6379 redis:7-alpine
 TEST_REDIS=localhost:6379 cargo test         # without TEST_REDIS, only the in-memory store is tested
 docker build -t async-scheduler-rs:check . && python3 checks/reliability.py
 ```
+
+Every push to `main` that passes CI publishes `bklooste/async-scheduler-rs:0.1.<run>` and `:latest` for `linux/amd64` and
+`linux/arm64`. Pin a version in production.
 
 [MIT](LICENSE)

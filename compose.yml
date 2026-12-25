@@ -1,7 +1,7 @@
 # docker compose up: the scheduler on Redis, and an echo server that prints the callbacks it gets.
 services:
   scheduler:
-    build: .
+    image: bklooste/async-scheduler-rs:latest   # or `build: .`
     ports: ["8080:8080"]
     environment:
       Scheduler__Storage: Redis
