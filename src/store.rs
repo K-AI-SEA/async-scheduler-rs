@@ -52,6 +52,8 @@ pub struct Claimed {
     /// Fencing token: writes from a worker holding an older one are refused.
     pub run: u64,
     pub failed_attempts: u32,
+    /// How long ago the job was due.
+    pub late: Duration,
     /// `None` when the stored job cannot be read.
     pub call: Option<Call>,
 }
@@ -103,6 +105,14 @@ pub enum Listing {
     Retrying,
 }
 
+/// How many jobs are due and not started, failed, or waiting for another attempt.
+pub struct Counts {
+    pub due_default: u64,
+    pub due_async: u64,
+    pub failed: u64,
+    pub retrying: u64,
+}
+
 /// Jobs or recurring entries that are due, and how long until the next one is.
 pub type Due<T> = (Vec<T>, Option<Duration>);
 
@@ -122,6 +132,7 @@ pub trait Store: Send + Sync {
     async fn by_key(&self, key: &str) -> Result<Option<KeyRecord>>;
     async fn get(&self, id: &str) -> Result<Option<JobView>>;
     async fn list(&self, which: Listing, offset: usize, limit: usize) -> Result<(u64, Vec<JobView>)>;
+    async fn counts(&self) -> Result<Counts>;
     async fn delete(&self, id: &str) -> Result<bool>;
     /// `None`: no such job. `Some(false)`: not failed or waiting to retry.
     async fn retry(&self, id: &str) -> Result<Option<bool>>;

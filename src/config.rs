@@ -33,6 +33,7 @@ pub struct Config {
     pub callback_timeout: Duration,
     pub lease: Duration,
     pub reconcile_config_jobs: bool,
+    pub detailed_metrics: bool,
     pub jobs: Vec<JobConfig>,
     pub callers: Vec<Caller>,
 }
@@ -117,6 +118,15 @@ impl Settings {
         }
     }
 
+    fn flag(&self, name: &str, default: bool) -> Result<bool> {
+        match self.get(&format!("Scheduler:{name}")).map(str::to_lowercase).as_deref() {
+            None => Ok(default),
+            Some("true") => Ok(true),
+            Some("false") => Ok(false),
+            Some(other) => bail!("Scheduler:{name} must be true or false, not '{other}'"),
+        }
+    }
+
     /// The entries directly under `key`, such as a job's headers.
     fn fields(&self, key: &str) -> Vec<(String, String)> {
         let prefix = format!("{}:", key.to_lowercase());
@@ -164,11 +174,8 @@ impl Config {
             max_wait: Duration::from_secs(s.number("MaxWaitSeconds", 50, 0, 3600)?),
             callback_timeout: Duration::from_secs(s.number("CallbackTimeoutSeconds", 30, 1, 3600)?),
             lease: Duration::from_secs(s.number("LeaseSeconds", 30, 5, 3600)?),
-            reconcile_config_jobs: match s.get("Scheduler:ReconcileConfigJobs").map(str::to_lowercase).as_deref() {
-                None | Some("true") => true,
-                Some("false") => false,
-                Some(other) => bail!("Scheduler:ReconcileConfigJobs must be true or false, not '{other}'"),
-            },
+            reconcile_config_jobs: s.flag("ReconcileConfigJobs", true)?,
+            detailed_metrics: s.flag("DetailedMetrics", false)?,
             jobs: s.entries("Jobs").iter().map(|e| job(s, e)).collect::<Result<_>>()?,
             callers: s.entries("Callers").iter().map(|e| caller(s, e)).collect::<Result<_>>()?,
         })
@@ -278,6 +285,7 @@ mod tests {
                 vec![("Jobs__0__Id", "a"), ("Jobs__0__Cron", "* * * * *"), ("Jobs__0__Url", "http://x"), ("Jobs__0__Headers__a b", "c")],
                 "Invalid Jobs entry 'a'",
             ),
+            (vec![("Scheduler__DetailedMetrics", "yes")], "must be true or false"),
             (vec![("Jobs__0__Attempts", "12")], "from 1 to 11"),
             (vec![("Callers__0__Name", "a"), ("Callers__0__Key", "short")], "at least 16"),
             (vec![("Callers__0__Name", "a"), ("Callers__0__Key", "0123456789abcdef")], "at least one Destinations"),

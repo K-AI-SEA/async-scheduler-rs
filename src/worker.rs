@@ -2,18 +2,23 @@
 use std::{sync::Arc, time::Duration};
 
 use anyhow::Result;
-use opentelemetry::global;
-use opentelemetry_http::{HeaderExtractor, HeaderInjector};
 use reqwest::{
     Client, Method, Response,
     header::{CONTENT_TYPE, HeaderMap, HeaderName, HeaderValue},
 };
-use tokio::sync::{Semaphore, broadcast, broadcast::error::RecvError};
+use tokio::{
+    sync::{Semaphore, broadcast, broadcast::error::RecvError},
+    time::Instant,
+};
 use tokio_util::{sync::CancellationToken, task::TaskTracker};
 use tracing::{Instrument, error, field, info, info_span, warn};
-use tracing_opentelemetry::OpenTelemetrySpanExt;
 
-use crate::{config::Config, cron, store::*};
+use crate::{
+    config::Config,
+    cron,
+    store::*,
+    telemetry::{Metrics, continue_trace},
+};
 
 /// Upper bound on a sleep, in case an event was lost.
 const MAX_SLEEP: Duration = Duration::from_secs(1);
@@ -42,6 +47,7 @@ pub struct Worker {
     pub store: Arc<dyn Store>,
     pub config: Arc<Config>,
     pub client: Client,
+    pub metrics: Metrics,
     pub stop: CancellationToken,
     pub tasks: TaskTracker,
 }
@@ -73,7 +79,7 @@ impl Worker {
                         let slot = first.take().unwrap_or_else(|| slots.clone().try_acquire_owned().expect("counted above"));
                         let worker = self.clone();
                         self.tasks.spawn(async move {
-                            worker.run_job(job).await;
+                            worker.run_job(queue, job).await;
                             drop(slot);
                         });
                     }
@@ -128,17 +134,20 @@ impl Worker {
         }
     }
 
-    async fn run_job(&self, Claimed { id, run, failed_attempts, call }: Claimed) {
-        let finish = match &call {
+    async fn run_job(&self, queue: &'static str, job: Claimed) {
+        let Claimed { id, run, .. } = &job;
+        let finish = match &job.call {
             Some(call) => {
                 let span = info_span!("callback", otel.name = %format!("JOB {id}"), otel.kind = "client", http.request.method = %call.method,
-                    url.full = %call.url, http.response.status_code = field::Empty, otel.status_code = field::Empty);
-                let mut attempt = std::pin::pin!(self.attempt(&id, call, failed_attempts + 1).instrument(span));
+                    url.full = %call.url, http.response.status_code = field::Empty, error.type = field::Empty, otel.status_code = field::Empty);
+                let mut headers = forwarded(call);
+                continue_trace(&span, &mut headers); // before anything enters the span
+                let mut attempt = std::pin::pin!(self.attempt(queue, &job, call, headers).instrument(span));
                 loop {
                     tokio::select! {
                         finish = &mut attempt => break finish,
                         _ = tokio::time::sleep(self.config.lease / 4) => {
-                            if matches!(self.store.renew(&id, run, self.config.lease).await, Ok(false)) {
+                            if matches!(self.store.renew(id, *run, self.config.lease).await, Ok(false)) {
                                 info!("Job {id} was deleted or taken over; dropping the call");
                                 return;
                             }
@@ -149,9 +158,10 @@ impl Worker {
             None => Finish::Failed("The stored job cannot be read".into()),
         };
         // The call was made, so keep trying to record it: giving up means it is made again when the lease ends.
-        let call = call.unwrap_or_default();
+        let none = Call::default();
+        let call = job.call.as_ref().unwrap_or(&none);
         for _ in 0..60 {
-            match self.store.finish(&id, run, &call, &finish).await {
+            match self.store.finish(id, *run, call, &finish).await {
                 Ok(true) => return,
                 Ok(false) => return warn!("Job {id} was deleted or taken over before its outcome was stored"),
                 Err(error) => warn!("Cannot store the outcome of job {id}: {error}"),
@@ -162,12 +172,19 @@ impl Worker {
     }
 
     /// Makes the call and decides what happens to the job.
-    async fn attempt(&self, id: &str, call: &Call, attempt: u32) -> Finish {
-        let outcome = self.send(call).await;
+    async fn attempt(&self, queue: &'static str, job: &Claimed, call: &Call, headers: HeaderMap) -> Finish {
+        let (id, attempt, start) = (&job.id, job.failed_attempts + 1, Instant::now());
+        let outcome = self.send(call, headers).await;
+        let took = start.elapsed();
         let result = outcome.error.map_or_else(|| outcome.status.to_string(), Into::into);
         info!("Callback {} {} -> {result} (job {id}, attempt {attempt})", call.method, call.url);
         let span = tracing::Span::current();
-        span.record("http.response.status_code", outcome.status);
+        if outcome.status > 0 {
+            span.record("http.response.status_code", outcome.status);
+        }
+        if let Some(error) = outcome.error {
+            span.record("error.type", error);
+        }
 
         // A kept result: 2xx-4xx is the answer; 5xx, timeouts and connection errors are retried, then stored.
         // A plain job: 2xx is done, and so is 404 (the target is gone); anything else is retried, then failed.
@@ -182,7 +199,16 @@ impl Worker {
         }
         let (delays, attempts) = if kept { (&KEPT_RETRY_SECONDS[..], DEFAULT_KEPT_ATTEMPTS) } else { (&RETRY_SECONDS[..], RETRY_SECONDS.len() as u32 + 1) };
         let attempts = call.attempts.unwrap_or(attempts);
-        if failed && attempt < attempts {
+        let retry = failed && attempt < attempts;
+        let state = if retry {
+            "retrying"
+        } else if failed {
+            "failed"
+        } else {
+            "succeeded"
+        };
+        self.metrics.callback(queue, state, job.late, took, &outcome);
+        if retry {
             let seconds = delays[(attempt as usize - 1).min(delays.len() - 1)] as f64;
             return Finish::Retry { after: Duration::from_secs_f64(seconds * (1.0 + fastrand::f64() * 0.2)), error: result };
         }
@@ -193,11 +219,10 @@ impl Worker {
         }
     }
 
-    async fn send(&self, call: &Call) -> Outcome {
+    async fn send(&self, call: &Call, headers: HeaderMap) -> Outcome {
         let timeout = call.timeout.map_or(self.config.callback_timeout, Duration::from_secs);
         let mut status = 0;
         let exchange = async {
-            let headers = forwarded(call);
             let response = match self.request(call, &headers).await {
                 // Usually a pooled connection the target had just closed: try once more now rather than after a backoff.
                 Err(error) => {
@@ -226,7 +251,7 @@ impl Worker {
     }
 }
 
-/// The caller's headers, its content type (JSON when it sent none) and the trace context.
+/// The caller's headers and its content type (JSON when it sent none).
 fn forwarded(call: &Call) -> HeaderMap {
     let mut headers = HeaderMap::new();
     for (name, value) in &call.headers {
@@ -239,11 +264,6 @@ fn forwarded(call: &Call) -> HeaderMap {
     if !call.body.is_empty() {
         headers.entry(CONTENT_TYPE).or_insert(HeaderValue::from_static("application/json"));
     }
-    global::get_text_map_propagator(|propagator| {
-        let span = tracing::Span::current();
-        let _ = span.set_parent(propagator.extract(&HeaderExtractor(&headers)));
-        propagator.inject_context(&span.context(), &mut HeaderInjector(&mut headers));
-    });
     headers
 }
 

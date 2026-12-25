@@ -121,7 +121,8 @@ impl Store for MemoryStore {
             job.due = Some(now + lease.as_millis() as i64);
             job.view.state = "Processing".into();
             job.view.updated_at = Some(now);
-            Claimed { id: job.view.id.clone(), run: job.run, failed_attempts: job.view.failed_attempts, call: job.call.clone() }
+            let late = Duration::from_millis((now - job.view.next_attempt_at.unwrap_or(now)).max(0) as u64);
+            Claimed { id: job.view.id.clone(), run: job.run, failed_attempts: job.view.failed_attempts, late, call: job.call.clone() }
         });
         let claimed = claimed.collect();
         Ok((claimed, until(data.jobs.values().filter(|j| j.view.queue == queue).filter_map(|j| j.due))))
@@ -193,6 +194,18 @@ impl Store for MemoryStore {
         });
         jobs.sort_by_key(|j| std::cmp::Reverse(j.updated_at));
         Ok((jobs.len() as u64, jobs.into_iter().skip(offset).take(limit).cloned().collect()))
+    }
+
+    async fn counts(&self) -> Result<Counts> {
+        let (data, now) = (self.data(), now());
+        let count = |wanted: &dyn Fn(&Job) -> bool| data.jobs.values().filter(|j| wanted(j)).count() as u64;
+        let due = |queue| count(&|j| j.view.queue == queue && j.due.is_some_and(|at| at <= now));
+        Ok(Counts {
+            due_default: due(DEFAULT_QUEUE),
+            due_async: due(ASYNC_QUEUE),
+            failed: count(&|j| j.view.state == "Failed"),
+            retrying: count(&|j| j.view.state == "Retrying"),
+        })
     }
 
     async fn delete(&self, id: &str) -> Result<bool> {

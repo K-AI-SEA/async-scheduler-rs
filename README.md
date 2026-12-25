@@ -90,8 +90,40 @@ Environment variables (`Section__Key`) override a JSON file, `/config/appsetting
 | `Jobs__N__Id/Cron/Url/Method` | | Recurring jobs, applied at startup. Optional: `Headers__<name>`, `Attempts` (1-11, `1` never retries) and `Timeout` (s) |
 | `Callers__N__Name/Key/Destinations__M` | | When set, `/v1` needs `/c/{key}/v1/…`, and a job may only call its caller's destinations |
 | `ASPNETCORE_HTTP_PORTS` | `8080` | Port (the .NET service's name, kept for compatibility) |
-| `OTEL_EXPORTER_OTLP_ENDPOINT` | | Traces of callbacks, gRPC. The other `OTEL_*` variables apply |
+| `OTEL_EXPORTER_OTLP_ENDPOINT` | | OTLP collector (gRPC), such as `http://collector:4317`. Turns on [traces and metrics](#traces-and-metrics) |
+| `Scheduler__DetailedMetrics` | `false` | More metrics, and more attributes on them |
 | `RUST_LOG` | `info` | Log filter |
+
+## Traces and metrics
+
+Off until `OTEL_EXPORTER_OTLP_ENDPOINT` is set. They are sent in the background: if the collector is slow or down, telemetry is
+lost and calls are not affected. The standard OpenTelemetry variables apply; these are the useful ones:
+
+| Variable | Default | |
+|---|---|---|
+| `OTEL_SERVICE_NAME` | `unknown_service:async-scheduler` | |
+| `OTEL_RESOURCE_ATTRIBUTES` | | `key=value,…` on everything sent. `service.instance.id` is random unless set here |
+| `OTEL_TRACES_SAMPLER` | `parentbased_always_on` | `parentbased_traceidratio` samples a share of the jobs that arrive without a trace. A caller's own decision is always kept by the `parentbased_` samplers |
+| `OTEL_TRACES_SAMPLER_ARG` | `1.0` | That share, 0 to 1 |
+| `OTEL_METRIC_EXPORT_INTERVAL` | `60000` | Milliseconds |
+| `OTEL_EXPORTER_OTLP_METRICS_TEMPORALITY_PREFERENCE` | `cumulative` | `delta` for backends that add up what they receive |
+| `OTEL_TRACES_EXPORTER`, `OTEL_METRICS_EXPORTER` | `otlp` | `none` turns one off |
+
+**A job is part of its caller's trace** (`traceparent`): the request that adds it is a span, each attempt is a child of that span, and the
+target gets the attempt as its parent. That holds however long the delay is, so a trace can be as long as the job's life. Each firing
+of a recurring job is a trace of its own.
+
+| Metric | Attributes | |
+|---|---|---|
+| `scheduler.callbacks` | `queue`, `outcome` | Callbacks made. `succeeded`, `retrying` (failed, will be tried again) or `failed` (given up) |
+| `scheduler.callback.duration` | `queue`, `outcome` | Histogram, seconds |
+| `scheduler.callback.lateness` | `queue` | Histogram, seconds from the due time to the start of the call |
+| `scheduler.queue.backlog` | `queue` | Jobs that are due and not started. Above 0 for long: raise the `WorkerCount` settings |
+| `scheduler.jobs.failed` | | Failed jobs now kept, as `GET /v1/jobs/background` lists them |
+
+The last two are read from the store, so every replica reports the same number: take the maximum, not the sum.
+`Scheduler__DetailedMetrics=true` adds `http.response.status_code` or `error.type` to the first two, `scheduler.jobs.retrying`, and
+`scheduler.store.duration` (by Redis `operation`).
 
 ## Coming from the .NET version
 
@@ -101,7 +133,7 @@ Environment variables (`Section__Key`) override a JSON file, `/config/appsetting
 - Delays and scheduled times have millisecond precision; they were rounded up to a second.
 - First retries come sooner (1 s, was 15-45 s).
 - `destinationUrl` is unescaped once, so an escaped `&` or `/` inside it survives. Twice-escaped URLs still work.
-- Traces cover callbacks only, and there are no metrics yet.
+- Traces cover adding a job and its callbacks, not Redis.
 
 ## How it works
 
