@@ -264,6 +264,15 @@ tests! {
         assert_eq!(t.hits("/status/500").len(), calls);
     }
 
+    config_jobs_send_their_headers_and_limit_their_attempts(
+        "Jobs__0__Id" = "a", "Jobs__0__Cron" = "* * * * * *", "Jobs__0__Url" = "TARGET/status/500", "Jobs__0__Headers__X-Secret" = "s", "Jobs__0__Attempts" = "1") |t| {
+        assert_eq!(t.wait_for("/status/500", 1).await[0].headers["x-secret"], "s");
+        let failed = until("a failed job", async || Some(t.json("/v1/jobs/background").await).filter(|l| l["total"] != 0)).await;
+        assert_eq!(failed["jobs"][0]["failedAttempts"], 1);
+        assert_eq!(t.json("/v1/jobs/background?state=retrying").await["total"], 0);
+        assert!(!t.get("/v1/jobs/recurring").await.2.contains("x-secret"));
+    }
+
     a_deleted_job_never_fires() |t| {
         let id = t.enqueue("/deleted", "&delay=1").await;
         assert_eq!(t.call(Method::DELETE, &format!("/v1/jobs/background/{id}")).await.0, 200);

@@ -87,7 +87,7 @@ Environment variables (`Section__Key`) override a JSON file, `/config/appsetting
 | `Scheduler__MaxResultBytes` | `1048576` | Largest kept result |
 | `Scheduler__MaxWaitSeconds` | `50` | Cap on `wait` |
 | `Scheduler__ReconcileConfigJobs` | `true` | Remove recurring jobs that have left the `Jobs` config |
-| `Jobs__N__Id/Cron/Url/Method` | | Recurring jobs, applied at startup |
+| `Jobs__N__Id/Cron/Url/Method` | | Recurring jobs, applied at startup. Optional: `Headers__<name>`, `Attempts` (1-11, `1` never retries) and `Timeout` (s) |
 | `Callers__N__Name/Key/Destinations__M` | | When set, `/v1` needs `/c/{key}/v1/…`, and a job may only call its caller's destinations |
 | `ASPNETCORE_HTTP_PORTS` | `8080` | Port (the .NET service's name, kept for compatibility) |
 | `OTEL_EXPORTER_OTLP_ENDPOINT` | | Traces of callbacks, gRPC. The other `OTEL_*` variables apply |

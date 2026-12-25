@@ -65,7 +65,14 @@ pub async fn start(config: Config) -> Result<Service> {
 async fn apply_config_jobs(config: &Config, store: &dyn Store) -> Result<()> {
     let mut wanted = Vec::new();
     for job in &config.jobs {
-        let call = Call { url: job.url.clone(), method: job.method.to_uppercase(), ..Default::default() };
+        let call = Call {
+            url: job.url.clone(),
+            method: job.method.to_uppercase(),
+            headers: job.headers.clone(),
+            attempts: job.attempts,
+            timeout: job.timeout,
+            ..Default::default()
+        };
         let next = cron::next(&job.cron, chrono::Utc::now().timestamp_millis())?;
         store.cron_set(&job.id, &Recurring { cron: job.cron.clone(), call }, next).await?;
         info!("Configured job {}: {} {} on {}", job.id, job.method, job.url, job.cron);

@@ -3,6 +3,7 @@
 use std::{collections::BTreeMap, path::Path, str::FromStr, time::Duration};
 
 use anyhow::{Context, Result, bail, ensure};
+use reqwest::header::{HeaderName, HeaderValue};
 use serde_json::Value;
 use tracing::warn;
 use url::Url;
@@ -41,6 +42,9 @@ pub struct JobConfig {
     pub cron: String,
     pub url: String,
     pub method: String,
+    pub headers: Vec<(String, String)>,
+    pub attempts: Option<u32>,
+    pub timeout: Option<u64>,
 }
 
 pub struct Caller {
@@ -102,11 +106,21 @@ impl Settings {
     }
 
     fn number<T: FromStr + PartialOrd + std::fmt::Display>(&self, name: &str, default: T, min: T, max: T) -> Result<T> {
-        let Some(value) = self.get(&format!("Scheduler:{name}")) else { return Ok(default) };
+        Ok(self.optional_number(&format!("Scheduler:{name}"), min, max)?.unwrap_or(default))
+    }
+
+    fn optional_number<T: FromStr + PartialOrd + std::fmt::Display>(&self, key: &str, min: T, max: T) -> Result<Option<T>> {
+        let Some(value) = self.get(key) else { return Ok(None) };
         match value.parse::<T>() {
-            Ok(n) if n >= min && n <= max => Ok(n),
-            _ => bail!("Scheduler:{name} must be a number from {min} to {max}, not '{value}'"),
+            Ok(n) if n >= min && n <= max => Ok(Some(n)),
+            _ => bail!("{key} must be a number from {min} to {max}, not '{value}'"),
         }
+    }
+
+    /// The entries directly under `key`, such as a job's headers.
+    fn fields(&self, key: &str) -> Vec<(String, String)> {
+        let prefix = format!("{}:", key.to_lowercase());
+        self.0.iter().filter_map(|(k, v)| Some((k.strip_prefix(&prefix)?.to_owned(), v.clone()))).collect()
     }
 
     /// The keys of a list's entries, in order: `jobs:0`, `jobs:1`, ...
@@ -163,10 +177,19 @@ impl Config {
 
 fn job(s: &Settings, entry: &str) -> Result<JobConfig> {
     let field = |name: &str| s.text(&format!("{entry}:{name}"));
-    let job = JobConfig { id: field("Id"), cron: field("Cron"), url: field("Url"), method: s.get(&format!("{entry}:Method")).unwrap_or("POST").into() };
+    let job = JobConfig {
+        id: field("Id"),
+        cron: field("Cron"),
+        url: field("Url"),
+        method: s.get(&format!("{entry}:Method")).unwrap_or("POST").into(),
+        headers: s.fields(&format!("{entry}:Headers")),
+        attempts: s.optional_number(&format!("{entry}:Attempts"), 1, 11)?,
+        timeout: s.optional_number(&format!("{entry}:Timeout"), 1, 3600)?,
+    };
+    let headers_valid = job.headers.iter().all(|(k, v)| HeaderName::from_bytes(k.as_bytes()).is_ok() && HeaderValue::from_str(v).is_ok());
     ensure!(
-        !job.id.is_empty() && http_url(&job.url).is_some() && crate::cron::next(&job.cron, 0).is_ok() && is_method(&job.method),
-        "Invalid Jobs entry '{}': Id, a valid Cron, an absolute http(s) Url and a valid Method are required",
+        !job.id.is_empty() && http_url(&job.url).is_some() && crate::cron::next(&job.cron, 0).is_ok() && is_method(&job.method) && headers_valid,
+        "Invalid Jobs entry '{}': Id, a valid Cron, an absolute http(s) Url, and valid Method and Headers are required",
         job.id
     );
     Ok(job)
@@ -251,6 +274,11 @@ mod tests {
             (vec![("Scheduler__WorkerCount", "0")], "from 1 to"),
             (vec![("Jobs__0__Id", "a"), ("Jobs__0__Cron", "* * * * *"), ("Jobs__0__Url", "not a url")], "Invalid Jobs entry 'a'"),
             (vec![("Jobs__0__Id", "a"), ("Jobs__0__Cron", "nope"), ("Jobs__0__Url", "http://x")], "Invalid Jobs entry 'a'"),
+            (
+                vec![("Jobs__0__Id", "a"), ("Jobs__0__Cron", "* * * * *"), ("Jobs__0__Url", "http://x"), ("Jobs__0__Headers__a b", "c")],
+                "Invalid Jobs entry 'a'",
+            ),
+            (vec![("Jobs__0__Attempts", "12")], "from 1 to 11"),
             (vec![("Callers__0__Name", "a"), ("Callers__0__Key", "short")], "at least 16"),
             (vec![("Callers__0__Name", "a"), ("Callers__0__Key", "0123456789abcdef")], "at least one Destinations"),
         ] {

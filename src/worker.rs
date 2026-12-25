@@ -180,8 +180,8 @@ impl Worker {
         if failed {
             span.record("otel.status_code", "ERROR");
         }
-        let (delays, attempts) =
-            if kept { (&KEPT_RETRY_SECONDS[..], call.attempts.unwrap_or(DEFAULT_KEPT_ATTEMPTS)) } else { (&RETRY_SECONDS[..], RETRY_SECONDS.len() as u32 + 1) };
+        let (delays, attempts) = if kept { (&KEPT_RETRY_SECONDS[..], DEFAULT_KEPT_ATTEMPTS) } else { (&RETRY_SECONDS[..], RETRY_SECONDS.len() as u32 + 1) };
+        let attempts = call.attempts.unwrap_or(attempts);
         if failed && attempt < attempts {
             let seconds = delays[(attempt as usize - 1).min(delays.len() - 1)] as f64;
             return Finish::Retry { after: Duration::from_secs_f64(seconds * (1.0 + fastrand::f64() * 0.2)), error: result };
