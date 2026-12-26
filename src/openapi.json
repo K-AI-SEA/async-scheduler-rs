@@ -1,0 +1,913 @@
+{
+  "openapi": "3.1.1",
+  "info": {
+    "title": "async-scheduler",
+    "version": "v1",
+    "description": "Calls your URLs later: once, after a delay, at a time, or on a cron."
+  },
+  "paths": {
+    "/v1/jobs/http/enqueue": {
+      "post": {
+        "operationId": "EnqueueJob",
+        "tags": [
+          "Jobs"
+        ],
+        "summary": "Call a URL now, or after a delay",
+        "parameters": [
+          {
+            "name": "destinationUrl",
+            "in": "query",
+            "required": true,
+            "description": "Absolute http(s) URL to call.",
+            "schema": {
+              "type": "string",
+              "format": "uri"
+            }
+          },
+          {
+            "name": "delay",
+            "in": "query",
+            "description": "Seconds to wait first.",
+            "schema": {
+              "type": "integer",
+              "default": 0,
+              "minimum": 0
+            }
+          },
+          {
+            "name": "method",
+            "in": "query",
+            "description": "HTTP method of the call.",
+            "schema": {
+              "type": "string",
+              "default": "POST"
+            }
+          },
+          {
+            "name": "queue",
+            "in": "query",
+            "description": "The queue the job runs on.",
+            "schema": {
+              "type": "string",
+              "enum": [
+                "default",
+                "async"
+              ],
+              "default": "default"
+            }
+          },
+          {
+            "name": "timeout",
+            "in": "query",
+            "description": "Seconds one call may take; at most `Scheduler__CallbackTimeoutSeconds`.",
+            "schema": {
+              "type": "integer",
+              "minimum": 1
+            }
+          },
+          {
+            "name": "jobKey",
+            "in": "query",
+            "description": "Your own key for the job. Repeating it returns the existing job's id.",
+            "schema": {
+              "type": "string",
+              "pattern": "^[A-Za-z0-9._~-]{1,128}$"
+            }
+          },
+          {
+            "name": "owner",
+            "in": "query",
+            "description": "Who may read the kept result. Needs `jobKey`.",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "keepResult",
+            "in": "query",
+            "description": "Keep the outcome, to be read by `jobKey`.",
+            "schema": {
+              "type": "boolean",
+              "default": false
+            }
+          },
+          {
+            "name": "resultTtl",
+            "in": "query",
+            "description": "Seconds to keep the outcome. Needs `keepResult`.",
+            "schema": {
+              "type": "integer",
+              "default": 3600,
+              "minimum": 1,
+              "maximum": 86400
+            }
+          },
+          {
+            "name": "attempts",
+            "in": "query",
+            "description": "Calls to make before giving up. Needs `keepResult`.",
+            "schema": {
+              "type": "integer",
+              "default": 3,
+              "minimum": 1,
+              "maximum": 10
+            }
+          }
+        ],
+        "requestBody": {
+          "description": "Sent to the destination as it is, with the request's headers.",
+          "content": {
+            "*/*": {}
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "The job id.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "A parameter is missing or not valid; the body says which.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "`Callers` is configured and this caller may not call the destination.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SchedulerError"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "The job store is unavailable.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SchedulerError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/jobs/http/schedule": {
+      "post": {
+        "operationId": "ScheduleJob",
+        "tags": [
+          "Jobs"
+        ],
+        "summary": "Call a URL at a time",
+        "parameters": [
+          {
+            "name": "destinationUrl",
+            "in": "query",
+            "required": true,
+            "description": "Absolute http(s) URL to call.",
+            "schema": {
+              "type": "string",
+              "format": "uri"
+            }
+          },
+          {
+            "name": "scheduledTime",
+            "in": "query",
+            "required": true,
+            "description": "ISO 8601; UTC without an offset.",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "method",
+            "in": "query",
+            "description": "HTTP method of the call.",
+            "schema": {
+              "type": "string",
+              "default": "POST"
+            }
+          }
+        ],
+        "requestBody": {
+          "description": "Sent to the destination as it is, with the request's headers.",
+          "content": {
+            "*/*": {}
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "The job id.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "A parameter is missing or not valid; the body says which.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "`Callers` is configured and this caller may not call the destination.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SchedulerError"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "The job store is unavailable.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SchedulerError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/jobs/http/recurring": {
+      "post": {
+        "operationId": "SetRecurringJob",
+        "tags": [
+          "Recurring jobs"
+        ],
+        "summary": "Create or replace a recurring call",
+        "parameters": [
+          {
+            "name": "destinationUrl",
+            "in": "query",
+            "required": true,
+            "description": "Absolute http(s) URL to call.",
+            "schema": {
+              "type": "string",
+              "format": "uri"
+            }
+          },
+          {
+            "name": "cron",
+            "in": "query",
+            "required": true,
+            "description": "Five fields, or six with leading seconds, in UTC.",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "name",
+            "in": "query",
+            "description": "First part of the id.",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "id",
+            "in": "query",
+            "description": "A new UUID when left out.",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "method",
+            "in": "query",
+            "description": "HTTP method of the call.",
+            "schema": {
+              "type": "string",
+              "default": "POST"
+            }
+          }
+        ],
+        "requestBody": {
+          "description": "Sent to the destination as it is, with the request's headers.",
+          "content": {
+            "*/*": {}
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "The recurring job's id: `{name}-{id}`, or `{id}` without a name.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "A parameter is missing or not valid; the body says which.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "`Callers` is configured and this caller may not call the destination.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SchedulerError"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "The job store is unavailable.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SchedulerError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/jobs/{handle}/result": {
+      "get": {
+        "operationId": "GetJobResult",
+        "tags": [
+          "Jobs"
+        ],
+        "summary": "Read a kept result",
+        "parameters": [
+          {
+            "name": "handle",
+            "in": "path",
+            "required": true,
+            "description": "The job's `jobKey`.",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "userId",
+            "in": "query",
+            "description": "Must equal the job's `owner`.",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "wait",
+            "in": "query",
+            "description": "Seconds to wait for the job to finish; capped by `Scheduler__MaxWaitSeconds`.",
+            "schema": {
+              "type": "integer",
+              "default": 0,
+              "minimum": 0
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The destination's answer, with its own status (any 2xx to 4xx), content type and body. `X-Job-State` is `Completed`.",
+            "content": {
+              "*/*": {}
+            }
+          },
+          "202": {
+            "description": "Not finished yet. Ask again after `Retry-After` seconds.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SchedulerResultState"
+                }
+              }
+            }
+          },
+          "204": {
+            "description": "The job succeeded and kept no result."
+          },
+          "400": {
+            "description": "A parameter is missing or not valid; the body says which.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "No such job, or it belongs to someone else."
+          },
+          "502": {
+            "description": "The job failed without an answer; `error` says why. `X-Job-State` is `Failed`.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SchedulerResultState"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "The job store is unavailable.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SchedulerError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/jobs/background": {
+      "get": {
+        "operationId": "ListJobs",
+        "tags": [
+          "Jobs"
+        ],
+        "summary": "List failed or retrying jobs, latest first",
+        "parameters": [
+          {
+            "name": "state",
+            "in": "query",
+            "description": "Which jobs to list.",
+            "schema": {
+              "type": "string",
+              "enum": [
+                "failed",
+                "retrying"
+              ],
+              "default": "failed"
+            }
+          },
+          {
+            "name": "offset",
+            "in": "query",
+            "description": "Jobs to skip.",
+            "schema": {
+              "type": "integer",
+              "default": 0,
+              "minimum": 0
+            }
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "description": "Jobs to return.",
+            "schema": {
+              "type": "integer",
+              "default": 50,
+              "minimum": 1,
+              "maximum": 200
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "One page of jobs.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SchedulerJobPage"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "A parameter is missing or not valid; the body says which.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "The job store is unavailable.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SchedulerError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/jobs/background/{id}": {
+      "get": {
+        "operationId": "GetJob",
+        "tags": [
+          "Jobs"
+        ],
+        "summary": "Read one job",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "description": "The job id.",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The job.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SchedulerJob"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "No such job."
+          },
+          "503": {
+            "description": "The job store is unavailable.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SchedulerError"
+                }
+              }
+            }
+          }
+        }
+      },
+      "delete": {
+        "operationId": "DeleteJob",
+        "tags": [
+          "Jobs"
+        ],
+        "summary": "Cancel a job; a call in flight is dropped",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "description": "The job id.",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Cancelled."
+          },
+          "404": {
+            "description": "No such job."
+          },
+          "503": {
+            "description": "The job store is unavailable.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SchedulerError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/jobs/background/{id}/retry": {
+      "post": {
+        "operationId": "RetryJob",
+        "tags": [
+          "Jobs"
+        ],
+        "summary": "Run a failed or retrying job now",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "description": "The job id.",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The job is due now."
+          },
+          "404": {
+            "description": "No such job."
+          },
+          "409": {
+            "description": "The job is in another state."
+          },
+          "503": {
+            "description": "The job store is unavailable.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SchedulerError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/jobs/recurring": {
+      "get": {
+        "operationId": "ListRecurringJobs",
+        "tags": [
+          "Recurring jobs"
+        ],
+        "summary": "List the recurring jobs",
+        "responses": {
+          "200": {
+            "description": "All recurring jobs.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/SchedulerRecurringJob"
+                  }
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "The job store is unavailable.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SchedulerError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/jobs/recurring/{id}": {
+      "delete": {
+        "operationId": "DeleteRecurringJob",
+        "tags": [
+          "Recurring jobs"
+        ],
+        "summary": "Remove a recurring job",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "description": "The recurring job's id.",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "It does not exist any more."
+          },
+          "503": {
+            "description": "The job store is unavailable.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SchedulerError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/jobs/recurring/{id}/trigger": {
+      "post": {
+        "operationId": "TriggerRecurringJob",
+        "tags": [
+          "Recurring jobs"
+        ],
+        "summary": "Run a recurring job now",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "description": "The recurring job's id.",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The id of the job that runs.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "No such recurring job."
+          },
+          "503": {
+            "description": "The job store is unavailable.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SchedulerError"
+                }
+              }
+            }
+          }
+        }
+      }
+    }
+  },
+  "components": {
+    "schemas": {
+      "SchedulerJob": {
+        "type": "object",
+        "required": [
+          "id",
+          "state",
+          "queue",
+          "url",
+          "method",
+          "failedAttempts",
+          "lastError",
+          "createdAt",
+          "updatedAt",
+          "nextAttemptAt"
+        ],
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "state": {
+            "type": "string"
+          },
+          "queue": {
+            "type": "string"
+          },
+          "url": {
+            "type": "string"
+          },
+          "method": {
+            "type": "string"
+          },
+          "failedAttempts": {
+            "type": "integer"
+          },
+          "lastError": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "createdAt": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "date-time"
+          },
+          "updatedAt": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "date-time"
+          },
+          "nextAttemptAt": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "date-time"
+          }
+        }
+      },
+      "SchedulerJobPage": {
+        "type": "object",
+        "required": [
+          "total",
+          "jobs"
+        ],
+        "properties": {
+          "total": {
+            "type": "integer"
+          },
+          "jobs": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/SchedulerJob"
+            }
+          }
+        }
+      },
+      "SchedulerRecurringJob": {
+        "type": "object",
+        "required": [
+          "id",
+          "cron",
+          "url",
+          "method",
+          "nextRunAt"
+        ],
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "cron": {
+            "type": "string"
+          },
+          "url": {
+            "type": "string"
+          },
+          "method": {
+            "type": "string"
+          },
+          "nextRunAt": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "date-time"
+          }
+        }
+      },
+      "SchedulerResultState": {
+        "type": "object",
+        "required": [
+          "handle",
+          "state"
+        ],
+        "properties": {
+          "handle": {
+            "type": "string"
+          },
+          "state": {
+            "type": "string"
+          },
+          "error": {
+            "type": "string"
+          }
+        }
+      },
+      "SchedulerError": {
+        "type": "object",
+        "required": [
+          "error"
+        ],
+        "properties": {
+          "error": {
+            "type": "string"
+          },
+          "allowed": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          }
+        }
+      }
+    }
+  }
+}

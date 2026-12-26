@@ -41,6 +41,24 @@ tests! {
         assert_eq!(hit.headers["host"], t.target.strip_prefix("http://").unwrap());
     }
 
+    the_api_document_lists_every_route_and_no_other() |t| {
+        let (status, headers, body) = t.get("/swagger/v1/swagger.json").await;
+        assert_eq!((status.as_u16(), &headers["content-type"]), (200, &"application/json".parse().unwrap()));
+        let document: Value = serde_json::from_str(&body).unwrap();
+        // The `Allow` header of a 405 names the methods a route has.
+        let mut operations = 0;
+        for (path, item) in document["paths"].as_object().unwrap() {
+            let (status, headers, _) = t.call(Method::PATCH, &path.replace(['{', '}'], "")).await;
+            assert_eq!(status, 405, "{path} is not a route");
+            let allowed: std::collections::BTreeSet<_> =
+                headers["allow"].to_str().unwrap().split(',').filter(|m| *m != "HEAD").map(str::to_lowercase).collect();
+            assert_eq!(item.as_object().unwrap().keys().cloned().collect::<std::collections::BTreeSet<_>>(), allowed, "{path}");
+            operations += allowed.len();
+        }
+        let router = include_str!("../src/api.rs").matches(".route(\"/v1/").count();
+        assert_eq!((document["paths"].as_object().unwrap().len(), operations), (router, router + 1));
+    }
+
     a_body_without_a_content_type_is_json() |t| {
         t.enqueue("/a", "").await;
         assert_eq!(t.wait_for("/a", 1).await[0].headers["content-type"], "application/json");
