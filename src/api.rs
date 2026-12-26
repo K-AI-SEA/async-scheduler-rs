@@ -27,6 +27,7 @@ use crate::{
 
 const MAX_BODY_BYTES: usize = 30_000_000;
 const DEFAULT_RESULT_TTL: u64 = 3600;
+const OPENAPI: &str = include_str!("openapi.json");
 const JOB_STATE: &str = "x-job-state";
 
 #[derive(Clone)]
@@ -39,6 +40,7 @@ pub struct App {
 pub fn router(app: App) -> Router {
     let routes = Router::new()
         .route("/health", get(health))
+        .route("/swagger/v1/swagger.json", get(([(header::CONTENT_TYPE, "application/json")], OPENAPI)))
         .route("/v1/jobs/http/enqueue", post(enqueue).layer(middleware::from_fn(traced)))
         .route("/v1/jobs/http/schedule", post(schedule).layer(middleware::from_fn(traced)))
         .route("/v1/jobs/http/recurring", post(add_recurring))

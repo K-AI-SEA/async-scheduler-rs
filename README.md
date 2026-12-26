@@ -48,6 +48,7 @@ kept), `Accept-Encoding` and connection headers. `method` defaults to `POST`. Jo
 | `POST /v1/jobs/recurring/{id}/trigger` | | Run one now. Returns the job id |
 | `DELETE /v1/jobs/recurring/{id}` | | Always `200` |
 | `GET /health` | | `503` while Redis is unreachable |
+| `GET /swagger/v1/swagger.json` | | The `/v1` routes as an OpenAPI 3.1 document ([src/openapi.json](src/openapi.json), written by hand) |
 
 A job looks like this. Its headers and body are never returned, since they may hold credentials.
 
