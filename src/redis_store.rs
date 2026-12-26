@@ -4,11 +4,12 @@ use std::{sync::Arc, time::Duration};
 use anyhow::{Result, bail};
 use async_trait::async_trait;
 use futures_util::StreamExt;
+use opentelemetry::{KeyValue, metrics::Histogram};
 use redis::{
     Client, ConnectionAddr, ConnectionInfo, FromRedisValue, IntoConnectionInfo, RedisConnectionInfo, Script, ToRedisArgs,
     aio::{ConnectionManager, ConnectionManagerConfig},
 };
-use tokio::sync::broadcast;
+use tokio::{sync::broadcast, time::Instant};
 use tracing::warn;
 
 use crate::store::*;
@@ -21,11 +22,13 @@ pub struct RedisStore {
     script: Script,
     prefix: String,
     events: broadcast::Sender<Arc<str>>,
+    /// By operation, when detailed metrics are on.
+    duration: Option<Histogram<f64>>,
 }
 
 impl RedisStore {
     /// Connects in the background: `ping` says when it is up.
-    pub fn new(connection_string: &str, prefix: &str) -> Result<Self> {
+    pub fn new(connection_string: &str, prefix: &str, duration: Option<Histogram<f64>>) -> Result<Self> {
         let client = Client::open(connection_info(connection_string)?)?;
         // A long response timeout: a claim we stopped waiting for would still take its jobs, for a whole lease.
         let config = ConnectionManagerConfig::new()
@@ -39,12 +42,18 @@ impl RedisStore {
             script: Script::new(include_str!("store.lua")),
             prefix: prefix.to_owned(),
             events,
+            duration,
         })
     }
 
-    async fn run<T: FromRedisValue>(&self, operation: &str, args: impl ToRedisArgs) -> Result<T> {
+    async fn run<T: FromRedisValue>(&self, operation: &'static str, args: impl ToRedisArgs) -> Result<T> {
         let mut invocation = self.script.key(&self.prefix);
-        Ok(invocation.arg(operation).arg(args).invoke_async(&mut self.connection.clone()).await?)
+        let start = Instant::now();
+        let reply = invocation.arg(operation).arg(args).invoke_async(&mut self.connection.clone()).await;
+        if let Some(duration) = &self.duration {
+            duration.record(start.elapsed().as_secs_f64(), &[KeyValue::new("operation", operation)]);
+        }
+        Ok(reply?)
     }
 }
 
@@ -169,8 +178,11 @@ impl Store for RedisStore {
     }
 
     async fn claim(&self, queue: &str, limit: usize, lease: Duration) -> Result<Due<Claimed>> {
-        let (next, jobs): (i64, Vec<(String, u64, u32, String)>) = self.run("claim", (queue, limit, millis(lease))).await?;
-        let jobs = jobs.into_iter().map(|(id, run, failed_attempts, call)| Claimed { id, run, failed_attempts, call: serde_json::from_str(&call).ok() });
+        let (next, jobs): (i64, Vec<(String, u64, u32, String, u64)>) = self.run("claim", (queue, limit, millis(lease))).await?;
+        let jobs = jobs.into_iter().map(|(id, run, failed_attempts, call, late)| {
+            let (late, call) = (Duration::from_millis(late), serde_json::from_str(&call).ok());
+            Claimed { id, run, failed_attempts, late, call }
+        });
         Ok((jobs.collect(), wait(next)))
     }
 
@@ -216,6 +228,11 @@ impl Store for RedisStore {
         let which = if which == Listing::Failed { "failed" } else { "retrying" };
         let (total, rows): (u64, Vec<(String, Fields)>) = self.run("list", (which, offset, limit)).await?;
         Ok((total, rows.into_iter().filter_map(|(id, fields)| view(id, fields)).collect()))
+    }
+
+    async fn counts(&self) -> Result<Counts> {
+        let (due_default, due_async, failed, retrying) = self.run("counts", NO_ARGS).await?;
+        Ok(Counts { due_default, due_async, failed, retrying })
     }
 
     async fn delete(&self, id: &str) -> Result<bool> {

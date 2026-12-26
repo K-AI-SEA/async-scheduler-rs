@@ -48,7 +48,8 @@ function ops.claim(queue, limit, lease)
       local run = call('HINCRBY', job(id), 'run', 1)
       call('HSET', job(id), 'state', 'Processing', 'updated', now)
       call('ZADD', due, now + lease, id)
-      claimed[#claimed + 1] = {id, run, call('HGET', job(id), 'attempts'), payload}
+      local attempts, next = unpack(call('HMGET', job(id), 'attempts', 'next'))
+      claimed[#claimed + 1] = {id, run, attempts, payload, math.max(0, now - (tonumber(next) or now))}
     else
       call('ZREM', due, id)
     end
@@ -108,6 +109,11 @@ function ops.list(which, offset, limit)
     jobs[#jobs + 1] = {id, ops.get(id)}
   end
   return {call('ZCARD', P .. which), jobs}
+end
+
+function ops.counts()
+  return {call('ZCOUNT', P .. 'due:default', '-inf', now), call('ZCOUNT', P .. 'due:async', '-inf', now),
+    call('ZCOUNT', P .. 'failed', now - 30 * DAY, '+inf'), call('ZCARD', P .. 'retrying')}
 end
 
 function ops.delete(id)

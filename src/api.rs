@@ -15,13 +15,14 @@ use serde_json::json;
 use tokio::sync::broadcast::error::RecvError;
 use tokio::time::Instant;
 use tokio_util::sync::CancellationToken;
-use tracing::error;
+use tracing::{Instrument, error, field, info_span};
 use url::Url;
 
 use crate::{
     config::{Caller, Config, http_url, is_method},
     cron,
     store::*,
+    telemetry::continue_trace,
 };
 
 const MAX_BODY_BYTES: usize = 30_000_000;
@@ -38,8 +39,8 @@ pub struct App {
 pub fn router(app: App) -> Router {
     let routes = Router::new()
         .route("/health", get(health))
-        .route("/v1/jobs/http/enqueue", post(enqueue))
-        .route("/v1/jobs/http/schedule", post(schedule))
+        .route("/v1/jobs/http/enqueue", post(enqueue).layer(middleware::from_fn(traced)))
+        .route("/v1/jobs/http/schedule", post(schedule).layer(middleware::from_fn(traced)))
         .route("/v1/jobs/http/recurring", post(add_recurring))
         .route("/v1/jobs/{job_key}/result", get(result))
         .route("/v1/jobs/background", get(list_jobs))
@@ -52,6 +53,20 @@ pub fn router(app: App) -> Router {
         .with_state(app.clone());
     // Outside the router, so routes match the path with /c/{key} removed.
     Router::new().fallback_service(routes).layer(middleware::from_fn_with_state(app, caller_gate))
+}
+
+/// Adding a job is a span in its caller's trace, and the job keeps the request's headers, so its callbacks join it there.
+async fn traced(mut request: Request, next: Next) -> Response {
+    let (method, path) = (request.method(), request.uri().path());
+    let span = info_span!("add", otel.name = %format!("{method} {path}"), otel.kind = "server", http.request.method = %method, http.route = %path,
+        http.response.status_code = field::Empty, otel.status_code = field::Empty);
+    continue_trace(&span, request.headers_mut());
+    let response = next.run(request).instrument(span.clone()).await;
+    span.record("http.response.status_code", response.status().as_u16());
+    if response.status().is_server_error() {
+        span.record("otel.status_code", "ERROR");
+    }
+    response
 }
 
 pub enum ApiError {

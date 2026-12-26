@@ -5,6 +5,7 @@ mod cron;
 mod memory_store;
 mod redis_store;
 pub mod store;
+pub mod telemetry;
 mod worker;
 
 use std::{net::SocketAddr, sync::Arc, time::Duration};
@@ -14,7 +15,7 @@ use tokio::{net::TcpListener, task::JoinHandle};
 use tokio_util::{sync::CancellationToken, task::TaskTracker};
 use tracing::{info, warn};
 
-use crate::{config::Config, store::*};
+use crate::{config::Config, store::*, telemetry::Metrics};
 
 /// How long shutdown waits for calls in flight. Any still running are made again once their lease ends.
 const DRAIN: Duration = Duration::from_secs(25);
@@ -28,7 +29,7 @@ pub struct Service {
 
 pub async fn start(config: Config) -> Result<Service> {
     let store: Arc<dyn Store> = match &config.redis {
-        Some(redis) => Arc::new(redis_store::RedisStore::new(redis, &config.redis_prefix)?),
+        Some(redis) => Arc::new(redis_store::RedisStore::new(redis, &config.redis_prefix, config.detailed_metrics.then(telemetry::store_duration))?),
         None => {
             warn!("Storage is InMemory: jobs are lost on restart. Set Scheduler__Storage=Redis to keep them");
             Arc::new(memory_store::MemoryStore::default())
@@ -46,7 +47,8 @@ pub async fn start(config: Config) -> Result<Service> {
     let address = listener.local_addr()?;
     let (config, stop, tasks) = (Arc::new(config), CancellationToken::new(), TaskTracker::new());
     let client = reqwest::Client::builder().build()?;
-    worker::Worker { store: store.clone(), config: config.clone(), client, stop: stop.clone(), tasks: tasks.clone() }.start();
+    let metrics = Metrics::new(&store, config.detailed_metrics);
+    worker::Worker { store: store.clone(), config: config.clone(), client, metrics, stop: stop.clone(), tasks: tasks.clone() }.start();
     let app = api::router(api::App { store, config, stop: stop.clone() });
     info!("Listening on {address}");
 
