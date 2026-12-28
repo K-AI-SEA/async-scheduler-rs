@@ -452,7 +452,7 @@
         "tags": [
           "Jobs"
         ],
-        "summary": "List failed or retrying jobs, latest first",
+        "summary": "List the jobs in one state, latest first (pending: soonest first), and count every state",
         "parameters": [
           {
             "name": "state",
@@ -462,7 +462,9 @@
               "type": "string",
               "enum": [
                 "failed",
-                "retrying"
+                "retrying",
+                "pending",
+                "succeeded"
               ],
               "default": "failed"
             }
@@ -828,7 +830,8 @@
         "type": "object",
         "required": [
           "total",
-          "jobs"
+          "jobs",
+          "counts"
         ],
         "properties": {
           "total": {
@@ -839,6 +842,33 @@
             "items": {
               "$ref": "#/components/schemas/SchedulerJob"
             }
+          },
+          "counts": {
+            "$ref": "#/components/schemas/SchedulerJobCounts"
+          }
+        }
+      },
+      "SchedulerJobCounts": {
+        "type": "object",
+        "description": "Jobs in each state. Succeeded jobs are kept for a day, failed ones for 30.",
+        "required": [
+          "failed",
+          "retrying",
+          "pending",
+          "succeeded"
+        ],
+        "properties": {
+          "failed": {
+            "type": "integer"
+          },
+          "retrying": {
+            "type": "integer"
+          },
+          "pending": {
+            "type": "integer"
+          },
+          "succeeded": {
+            "type": "integer"
           }
         }
       },

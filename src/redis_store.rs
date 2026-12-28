@@ -225,14 +225,20 @@ impl Store for RedisStore {
     }
 
     async fn list(&self, which: Listing, offset: usize, limit: usize) -> Result<(u64, Vec<JobView>)> {
-        let which = if which == Listing::Failed { "failed" } else { "retrying" };
-        let (total, rows): (u64, Vec<(String, Fields)>) = self.run("list", (which, offset, limit)).await?;
+        let which = match which {
+            Listing::Failed => "failed",
+            Listing::Retrying => "retrying",
+            Listing::Succeeded => "succeeded",
+            Listing::Pending => "",
+        };
+        let (total, rows): (u64, Vec<(String, Fields)>) =
+            if which.is_empty() { self.run("list_pending", (offset, limit)).await? } else { self.run("list", (which, offset, limit)).await? };
         Ok((total, rows.into_iter().filter_map(|(id, fields)| view(id, fields)).collect()))
     }
 
     async fn counts(&self) -> Result<Counts> {
-        let (due_default, due_async, failed, retrying) = self.run("counts", NO_ARGS).await?;
-        Ok(Counts { due_default, due_async, failed, retrying })
+        let (due_default, due_async, failed, retrying, pending, succeeded) = self.run("counts", NO_ARGS).await?;
+        Ok(Counts { due_default, due_async, failed, retrying, pending, succeeded })
     }
 
     async fn delete(&self, id: &str) -> Result<bool> {

@@ -40,7 +40,7 @@ kept), `Accept-Encoding` and connection headers. `method` defaults to `POST`. Jo
 | `POST /v1/jobs/http/schedule` | `destinationUrl`, `scheduledTime` (ISO 8601, UTC without an offset), `method`? | Run at a time |
 | `POST /v1/jobs/http/recurring` | `destinationUrl`, `cron`, `name`?, `id`?, `method`? | Create or replace `{name}-{id}` |
 | `GET /v1/jobs/{jobKey}/result` | `userId`?, `wait`? (s) | A kept result, or `202` while running |
-| `GET /v1/jobs/background` | `state` (`failed`\|`retrying`), `offset`?, `limit`? | `{total, jobs: [...]}`, latest first |
+| `GET /v1/jobs/background` | `state` (`failed`\|`retrying`\|`pending`\|`succeeded`), `offset`?, `limit`? | `{total, jobs: [...], counts: {failed, retrying, pending, succeeded}}`, latest first (`pending`: soonest first) |
 | `GET /v1/jobs/background/{id}` | | One job |
 | `POST /v1/jobs/background/{id}/retry` | | Run a failed or retrying job now. `409` in any other state |
 | `DELETE /v1/jobs/background/{id}` | | Cancel. A call in flight is dropped |

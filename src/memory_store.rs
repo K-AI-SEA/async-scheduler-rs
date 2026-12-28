@@ -22,6 +22,19 @@ struct Job {
     expires: i64,
 }
 
+impl Job {
+    fn is_in(&self, which: Listing, now: i64) -> bool {
+        let retrying = self.view.failed_attempts > 0 && self.due.is_some();
+        self.expires > now
+            && match which {
+                Listing::Failed => self.view.state == "Failed",
+                Listing::Retrying => retrying,
+                Listing::Pending => self.due.is_some() && !retrying,
+                Listing::Succeeded => self.view.state == "Succeeded",
+            }
+    }
+}
+
 struct Key {
     id: String,
     owner: String,
@@ -186,14 +199,13 @@ impl Store for MemoryStore {
     }
 
     async fn list(&self, which: Listing, offset: usize, limit: usize) -> Result<(u64, Vec<JobView>)> {
-        let data = self.data();
-        let mut jobs: Vec<&JobView> = data.jobs.values().map(|j| &j.view).collect();
-        jobs.retain(|j| match which {
-            Listing::Failed => j.state == "Failed",
-            Listing::Retrying => j.failed_attempts > 0 && matches!(j.state.as_str(), "Retrying" | "Processing"),
-        });
-        jobs.sort_by_key(|j| std::cmp::Reverse(j.updated_at));
-        Ok((jobs.len() as u64, jobs.into_iter().skip(offset).take(limit).cloned().collect()))
+        let (data, now) = (self.data(), now());
+        let mut jobs: Vec<&Job> = data.jobs.values().filter(|j| j.is_in(which, now)).collect();
+        match which {
+            Listing::Pending => jobs.sort_by_key(|j| j.due),
+            _ => jobs.sort_by_key(|j| std::cmp::Reverse(j.view.updated_at)),
+        }
+        Ok((jobs.len() as u64, jobs.into_iter().skip(offset).take(limit).map(|j| j.view.clone()).collect()))
     }
 
     async fn counts(&self) -> Result<Counts> {
@@ -203,8 +215,10 @@ impl Store for MemoryStore {
         Ok(Counts {
             due_default: due(DEFAULT_QUEUE),
             due_async: due(ASYNC_QUEUE),
-            failed: count(&|j| j.view.state == "Failed"),
-            retrying: count(&|j| j.view.state == "Retrying"),
+            failed: count(&|j| j.is_in(Listing::Failed, now)),
+            retrying: count(&|j| j.is_in(Listing::Retrying, now)),
+            pending: count(&|j| j.is_in(Listing::Pending, now)),
+            succeeded: count(&|j| j.is_in(Listing::Succeeded, now)),
         })
     }
 
