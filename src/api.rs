@@ -300,12 +300,16 @@ async fn list_jobs(State(app): State<App>, query: Query) -> ApiResult {
     let which = match query.get("state").unwrap_or("failed").to_lowercase().as_str() {
         "failed" => Listing::Failed,
         "retrying" => Listing::Retrying,
-        _ => return bad("state must be 'failed' or 'retrying'."),
+        "pending" => Listing::Pending,
+        "succeeded" => Listing::Succeeded,
+        _ => return bad("state must be 'failed', 'retrying', 'pending' or 'succeeded'."),
     };
     let offset = query.number("offset")?.unwrap_or(0).max(0) as usize;
     let limit = query.number("limit")?.unwrap_or(50).clamp(1, 200) as usize;
     let (total, jobs) = app.store.list(which, offset, limit).await?;
-    Ok(Json(json!({ "total": total, "jobs": jobs })).into_response())
+    let c = app.store.counts().await?;
+    let counts = json!({ "failed": c.failed, "retrying": c.retrying, "pending": c.pending, "succeeded": c.succeeded });
+    Ok(Json(json!({ "total": total, "jobs": jobs, "counts": counts })).into_response())
 }
 
 async fn get_job(State(app): State<App>, Path(id): Path<String>) -> ApiResult {

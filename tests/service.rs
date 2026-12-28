@@ -115,7 +115,8 @@ tests! {
 
         let list = t.json("/v1/jobs/background?state=retrying").await;
         assert_eq!((&list["total"], &list["jobs"][0]["id"]), (&json!(1), &json!(id)));
-        assert_eq!(t.json("/v1/jobs/background").await, json!({ "total": 0, "jobs": [] }));
+        let counts = json!({ "failed": 0, "retrying": 1, "pending": 0, "succeeded": 0 });
+        assert_eq!(t.json("/v1/jobs/background").await, json!({ "total": 0, "jobs": [], "counts": counts }));
         assert_eq!(t.get("/v1/jobs/background?state=x").await.0, 400);
 
         assert_eq!(t.call(Method::POST, &format!("/v1/jobs/background/{id}/retry")).await.0, 200);
@@ -131,6 +132,39 @@ tests! {
         let calls = t.hits("/status/500").len();
         pause(1500).await;
         assert_eq!(t.hits("/status/500").len(), calls);
+    }
+
+    pending_and_succeeded_jobs_are_listed_and_counted() |t| {
+        let retrying = t.enqueue("/status/500", "").await;
+        t.wait_for_state(&retrying, "Retrying").await;
+        let mut pending = Vec::new();
+        for (path, options) in [("/c", "&delay=900"), ("/a", "&delay=300&queue=async"), ("/b", "&delay=600")] {
+            pending.push(t.enqueue(path, options).await);
+        }
+        for path in ["/first", "/second"] {
+            let id = t.enqueue(path, "").await;
+            t.wait_for_state(&id, "Succeeded").await;
+            pause(5).await;
+        }
+        let ids = |list: &Value| list["jobs"].as_array().unwrap().iter().map(|j| j["id"].as_str().unwrap().to_owned()).collect::<Vec<_>>();
+        let urls = |list: &Value| list["jobs"].as_array().unwrap().iter().map(|j| j["url"].as_str().unwrap().replace(&t.target, "")).collect::<Vec<_>>();
+
+        // Soonest first over both queues, without the job that is waiting to retry.
+        let list = t.json("/v1/jobs/background?state=pending").await;
+        assert_eq!(ids(&list), [pending[1].clone(), pending[2].clone(), pending[0].clone()]);
+        assert_eq!((&list["total"], &list["jobs"][0]["state"]), (&json!(3), &json!("Scheduled")));
+        assert_eq!(list["counts"], json!({ "failed": 0, "retrying": 1, "pending": 3, "succeeded": 2 }));
+        let page = t.json("/v1/jobs/background?state=pending&offset=1&limit=1").await;
+        assert_eq!((ids(&page), &page["total"]), (vec![pending[2].clone()], &json!(3)));
+
+        let done = t.json("/v1/jobs/background?state=succeeded").await;
+        assert_eq!((urls(&done), &done["total"]), (vec!["/second".to_owned(), "/first".to_owned()], &json!(2)));
+
+        for id in [&pending[1], done["jobs"][0]["id"].as_str().unwrap()] {
+            assert_eq!(t.call(Method::DELETE, &format!("/v1/jobs/background/{id}")).await.0, 200);
+        }
+        let counts = t.json("/v1/jobs/background").await["counts"].clone();
+        assert_eq!((&counts["pending"], &counts["succeeded"]), (&json!(2), &json!(1)));
     }
 
     config_jobs_send_their_headers_and_limit_their_attempts(

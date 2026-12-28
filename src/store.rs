@@ -103,14 +103,19 @@ pub struct JobView {
 pub enum Listing {
     Failed,
     Retrying,
+    /// Not finished and not failed so far: scheduled, waiting for a worker, or running for the first time.
+    Pending,
+    Succeeded,
 }
 
-/// How many jobs are due and not started, failed, or waiting for another attempt.
+/// How many jobs are due and not started, and how many each `Listing` holds.
 pub struct Counts {
     pub due_default: u64,
     pub due_async: u64,
     pub failed: u64,
     pub retrying: u64,
+    pub pending: u64,
+    pub succeeded: u64,
 }
 
 /// Jobs or recurring entries that are due, and how long until the next one is.

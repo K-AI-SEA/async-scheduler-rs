@@ -1,6 +1,6 @@
 -- Every state change is one atomic call: ARGV = operation, arguments. KEYS[1] is the prefix (one cluster slot).
 --   job:<id>     hash  the job            due:<queue>  zset  due time in ms; for a running job, when its lease ends
---   key:<jobKey> hash  id, owner, result  retrying / failed  zset  time of the last failure
+--   key:<jobKey> hash  id, owner, result  retrying / failed / succeeded  zset  time of the last attempt
 --   cron         hash  recurring jobs     cron:due     zset  next fire time        cron:config  set  ids from Jobs config
 -- `run` is a fencing token: it changes on every claim, finish, delete and retry, so a stale worker cannot write.
 local P, t, call = KEYS[1], redis.call('TIME'), redis.call
@@ -23,6 +23,12 @@ local function unlist(id)
   call('ZREM', P .. 'due:' .. call('HGET', job(id), 'queue'), id)
   call('ZREM', P .. 'retrying', id)
   call('ZREM', P .. 'failed', id)
+  call('ZREM', P .. 'succeeded', id)
+end
+-- Drops the entries whose job has expired.
+local function trim()
+  call('ZREMRANGEBYSCORE', P .. 'failed', '-inf', now - 30 * DAY)
+  call('ZREMRANGEBYSCORE', P .. 'succeeded', '-inf', now - DAY)
 end
 
 function ops.add(id, queue, at, delay, payload, url, method, key, owner)
@@ -80,12 +86,13 @@ function ops.finish(id, run, state, err, delay, key, owner, ttl, status, ctype, 
   call('HDEL', j, 'next')
   if state == 'Failed' then
     call('ZADD', P .. 'failed', now, id)
-    call('ZREMRANGEBYSCORE', P .. 'failed', '-inf', now - 30 * DAY)
     call('PEXPIRE', j, 30 * DAY)
   else
     call('HDEL', j, 'call')
+    call('ZADD', P .. 'succeeded', now, id)
     call('PEXPIRE', j, DAY)
   end
+  trim()
   if ttl ~= '' then
     local k = P .. 'key:' .. key
     call('HSET', k, 'id', id, 'owner', owner, 'status', status, 'type', ctype, 'body', body, 'error', err)
@@ -104,6 +111,7 @@ end
 function ops.get(id) return call('HMGET', job(id), unpack(VIEW)) end
 
 function ops.list(which, offset, limit)
+  trim()
   local jobs = {}
   for _, id in ipairs(call('ZREVRANGE', P .. which, offset, offset + limit - 1)) do
     jobs[#jobs + 1] = {id, ops.get(id)}
@@ -111,9 +119,30 @@ function ops.list(which, offset, limit)
   return {call('ZCARD', P .. which), jobs}
 end
 
+-- Not finished and not failed so far: what is due, less what is retrying (which is always due too). Soonest first.
+local function pending()
+  return call('ZCARD', P .. 'due:default') + call('ZCARD', P .. 'due:async') - call('ZCARD', P .. 'retrying')
+end
+
+function ops.list_pending(offset, limit)
+  local last, found, jobs = offset + limit + call('ZCARD', P .. 'retrying') - 1, {}, {}
+  for _, queue in ipairs({'default', 'async'}) do
+    local due = call('ZRANGE', P .. 'due:' .. queue, 0, last, 'WITHSCORES')
+    for i = 1, #due, 2 do
+      if not call('ZSCORE', P .. 'retrying', due[i]) then found[#found + 1] = {due[i], tonumber(due[i + 1])} end
+    end
+  end
+  table.sort(found, function(a, b) return a[2] < b[2] or (a[2] == b[2] and a[1] < b[1]) end)
+  for i = offset + 1, math.min(offset + limit, #found) do
+    jobs[#jobs + 1] = {found[i][1], ops.get(found[i][1])}
+  end
+  return {pending(), jobs}
+end
+
 function ops.counts()
   return {call('ZCOUNT', P .. 'due:default', '-inf', now), call('ZCOUNT', P .. 'due:async', '-inf', now),
-    call('ZCOUNT', P .. 'failed', now - 30 * DAY, '+inf'), call('ZCARD', P .. 'retrying')}
+    call('ZCOUNT', P .. 'failed', now - 30 * DAY, '+inf'), call('ZCARD', P .. 'retrying'),
+    pending(), call('ZCOUNT', P .. 'succeeded', now - DAY, '+inf')}
 end
 
 function ops.delete(id)
